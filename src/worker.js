@@ -136,7 +136,8 @@ pre.text{background:#101010;border:1px solid #1f1f1f;border-radius:10px;padding:
 
 const PAGE_HEAD = (title) => `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="theme-color" content="#0a0a0a"><meta name="robots" content="noindex,nofollow"><title>${esc(title)}</title><style>${BASE_CSS}</style></head><body><main>`;
 
-const PAGE_FOOT = `<div class="foot">file42 · open source · links cannot be guessed</div></main></body></html>`;
+const REPO_URL = 'https://github.com/yooohubyooodev-serscript/file42';
+const PAGE_FOOT = `<div class="foot">file42 · <a href="${REPO_URL}" target="_blank" rel="noopener">open source on GitHub</a> · links cannot be guessed</div></main></body></html>`;
 
 // ---------- upload page ----------
 
@@ -409,7 +410,25 @@ function downloadPage(meta, inlineText, deleteTokenHashKnown) {
   }).replace(/</g, '\\u003c');
 
   const script = hasInline ? `
-document.getElementById('dl').addEventListener('click', function(){ fetch('/api/file/' + ${JSON.stringify(meta.id)} + '/download'); });
+(function(){
+  var btn = document.getElementById('dl');
+  btn.addEventListener('click', async function(){
+    btn.disabled = true;
+    try {
+      var res = await fetch('/api/file/' + ${JSON.stringify(meta.id)} + '/download', { method: 'POST' });
+      if (!res.ok){ alert('Download failed: ' + await res.text()); btn.disabled = false; return; }
+      var blob = await res.blob();
+      saveBlob(blob, ${JSON.stringify(meta.name)});
+      btn.textContent = 'Downloaded';
+    } catch (e) { alert('Download failed: ' + e); btn.disabled = false; }
+  });
+})();
+function saveBlob(blob, name){
+  var url = URL.createObjectURL(blob);
+  var a = document.createElement('a');
+  a.href = url; a.download = name; document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(function(){ URL.revokeObjectURL(url); }, 4000);
+}
 ` : `
 var META = ${metaJson};
 function b64ToBytes(s){
@@ -456,6 +475,8 @@ document.getElementById('dl').addEventListener('click', async function(){
         var pre = document.createElement('pre'); pre.className = 'text'; pre.textContent = text;
         document.querySelector('.card').appendChild(pre);
       }
+      // หลังถอดรหัสสำเร็จแล้วเท่านั้นจึงนับดาวน์โหลด (รหัสผิดไม่กินโควตา/ไม่ลบไฟล์)
+      fetch('/api/file/' + META.id + '/ack', { method: 'POST' }).catch(function(){});
     }
     saveBlob(new Blob([bytes], { type: META.type || 'application/octet-stream' }), META.name);
     btn.textContent = 'Downloaded';
@@ -630,6 +651,27 @@ function isExpired(meta) {
   return !meta || Date.now() >= meta.expiresAt;
 }
 
+async function countDownload(env, id, meta) {
+  meta.downloads = (meta.downloads || 0) + 1;
+  const lastOne = meta.burn || (meta.maxDownloads != null && meta.downloads >= meta.maxDownloads);
+  if (lastOne) {
+    await deleteFile(env, id);
+    return { downloads: meta.downloads, removed: true };
+  }
+  await putMeta(env, id, meta);
+  return { downloads: meta.downloads, removed: false };
+}
+
+async function handleAck(request, env, id) {
+  const meta = await getMeta(env, id);
+  if (!meta || isExpired(meta)) {
+    if (meta) await deleteFile(env, id);
+    return json({ error: 'File not found' }, 404);
+  }
+  const res = await countDownload(env, id, meta);
+  return json({ ok: true, downloads: res.downloads, removed: res.removed });
+}
+
 async function handleDownload(request, env, id) {
   const meta = await getMeta(env, id);
   if (meta && isExpired(meta)) {
@@ -643,12 +685,10 @@ async function handleDownload(request, env, id) {
     await deleteFile(env, id);
     return new Response('File not found', { status: 404, headers: { 'content-type': 'text/plain' } });
   }
-  meta.downloads = (meta.downloads || 0) + 1;
-  const lastOne = meta.burn || (meta.maxDownloads != null && meta.downloads >= meta.maxDownloads);
-  if (lastOne) {
-    await deleteFile(env, id);
-  } else {
-    await putMeta(env, id, meta);
+  // Encrypted files are only counted after the browser decrypts them (POST .../ack),
+  // so a wrong password never consumes a download or a burn-after-reading file.
+  if (!meta.enc) {
+    await countDownload(env, id, meta);
   }
 
   const headers = {
@@ -721,6 +761,10 @@ export default {
         if (method === 'POST' || method === 'GET') return await handleDownload(request, env, m[1]);
       }
 
+      if ((m = path.match(/^\/api\/file\/([A-Za-z0-9_-]+)\/ack$/)) && method === 'POST') {
+        return await handleAck(request, env, m[1]);
+      }
+
       if ((m = path.match(/^\/api\/file\/([A-Za-z0-9_-]+)\/delete$/)) && method === 'POST') {
         return await handleDelete(request, env, m[1]);
       }
@@ -737,6 +781,15 @@ export default {
     } catch (err) {
       return json({ error: 'Server error: ' + String(err && err.message || err) }, 500);
     }
+  },
+
+  // Cron trigger (every hour): remove files whose expiry has passed.
+  async scheduled(event, env) {
+    const now = Date.now();
+    await env.DB.batch([
+      env.DB.prepare('DELETE FROM chunks WHERE id IN (SELECT id FROM meta WHERE expires <= ?)').bind(now),
+      env.DB.prepare('DELETE FROM meta WHERE expires <= ?').bind(now),
+    ]);
   },
 };
 
@@ -758,13 +811,8 @@ async function handleDownloadPage(env, id) {
       return html(downloadPage({ ...meta, expired: true }, null));
     }
     inlineText = new TextDecoder().decode(data);
-    // Viewing inline text counts as one download
-    meta.downloads = (meta.downloads || 0) + 1;
-    const lastOne = meta.burn || (meta.maxDownloads != null && meta.downloads >= meta.maxDownloads);
-    if (lastOne) await deleteFile(env, id);
-    else {
-      await putMeta(env, id, meta);
-    }
+    // Viewing the page does not count as a download: link preview bots would otherwise
+    // burn single-download files. Only /download and the browser's ack count.
   }
   return html(downloadPage(meta, inlineText));
 }

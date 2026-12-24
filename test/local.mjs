@@ -96,7 +96,7 @@ let id, delToken;
   check(r.status === 200 && text === 'hello file42\nprint("test")\n', 'download returns exact bytes');
   check((r.headers.get('content-disposition') || '').includes('note.txt'), 'content-disposition has filename');
   const m = await (await call('/api/file/' + id)).json();
-  check(m.downloads === 2, 'download counter incremented (inline + download)');
+  check(m.downloads === 1, 'download counter incremented by download only (inline view does not count)');
 }
 
 // 6. binary file upload with a long 42-char name, other type
@@ -265,6 +265,81 @@ let id, delToken;
   check(same, '3.4 MB multi-chunk round trip exact');
   await call('/api/file/' + j.id + '/delete', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ token: j.deleteToken }) });
   check(db.prepare('SELECT COUNT(*) AS n FROM chunks WHERE id = ?').get(j.id).n === 0, 'delete removes all chunks');
+}
+
+// 16. encrypted file: download does not count or burn until the browser acks; wrong password leaves file intact
+{
+  const enc = new TextEncoder();
+  const salt = crypto.getRandomValues(new Uint8Array(16));
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const base = await crypto.subtle.importKey('raw', enc.encode('pw123'), 'PBKDF2', false, ['deriveKey']);
+  const key = await crypto.subtle.deriveKey({ name: 'PBKDF2', salt, iterations: 150000, hash: 'SHA-256' }, base, { name: 'AES-GCM', length: 256 }, false, ['encrypt']);
+  const ct = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, enc.encode('burn me')));
+  const b64 = (u8) => btoa(String.fromCharCode(...u8));
+  const form = new FormData();
+  form.append('file', new Blob([ct], { type: 'application/octet-stream' }), 'sec.txt');
+  form.append('name', 'sec.txt');
+  form.append('type', 'text/plain');
+  form.append('enc', '1');
+  form.append('salt', b64(salt));
+  form.append('iv', b64(iv));
+  form.append('burn', '1');
+  const j = await (await call('/api/upload', { method: 'POST', body: form })).json();
+  for (let i = 0; i < 3; i++) {
+    const r = await call('/api/file/' + j.id + '/download', { method: 'POST' });
+    check(r.status === 200, 'encrypted fetch #' + (i + 1) + ' still works before ack (wrong password does not burn)');
+  }
+  const m1 = await (await call('/api/file/' + j.id)).json();
+  check(m1.downloads === 0, 'encrypted fetch does not count a download');
+  const ack = await call('/api/file/' + j.id + '/ack', { method: 'POST' });
+  const aj = await ack.json();
+  check(ack.status === 200 && aj.ok === true && aj.removed === true, 'ack after decrypt counts and removes burn file');
+  const after = await call('/api/file/' + j.id + '/download', { method: 'POST' });
+  check(after.status === 404, 'acked burn file is gone');
+}
+
+// 17. inline text page view never consumes a burn/maxDownloads file
+{
+  const form = new FormData();
+  form.append('file', new Blob(['one shot text'], { type: 'text/plain' }), 'burn.txt');
+  form.append('burn', '1');
+  const j = await (await call('/api/upload', { method: 'POST', body: form })).json();
+  for (let i = 0; i < 4; i++) await call('/d/' + j.id);
+  const m = await (await call('/api/file/' + j.id)).json();
+  check(m.downloads === 0, 'page views do not count downloads');
+  const dl = await call('/api/file/' + j.id + '/download', { method: 'POST' });
+  check(dl.status === 200, 'download works after previews');
+  const again = await call('/api/file/' + j.id + '/download', { method: 'POST' });
+  check(again.status === 404, 'burn happens on real download');
+}
+
+// 18. scheduled cleanup removes expired rows
+{
+  const form = new FormData();
+  form.append('file', new Blob(['old file'], { type: 'text/plain' }), 'old.txt');
+  const j = await (await call('/api/upload', { method: 'POST', body: form })).json();
+  db.prepare('UPDATE meta SET expires = ? WHERE id = ?').run(Date.now() - 5000, j.id);
+  await worker.scheduled({}, env);
+  check(db.prepare('SELECT COUNT(*) AS n FROM meta WHERE id = ?').get(j.id).n === 0, 'scheduled cleanup deletes expired meta');
+  check(db.prepare('SELECT COUNT(*) AS n FROM chunks WHERE id = ?').get(j.id).n === 0, 'scheduled cleanup deletes expired chunks');
+}
+
+// 19. text page inline script saves the file via blob
+{
+  const form = new FormData();
+  form.append('file', new Blob(['save me'], { type: 'text/plain' }), 's.txt');
+  const j = await (await call('/api/upload', { method: 'POST', body: form })).json();
+  const html = await (await call('/d/' + j.id)).text();
+  check(html.includes('saveBlob(blob') && html.includes('a.download = name'), 'inline text page download saves a real file');
+  check(html.indexOf('open source on GitHub') > 0 && html.indexOf('github.com/yooohubyooodev-serscript/file42') > 0, 'page links to the open source repo');
+  const djs2 = html.slice(html.indexOf('<script>') + 8, html.lastIndexOf('</script>'));
+  try {
+    new Function(djs2);
+    check(true, 'inline text page script parses');
+  } catch (e) {
+    check(false, 'inline text page script parses: ' + e.message);
+  }
+  await call('/api/file/' + j.id + '/delete', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ token: j.deleteToken }) });
 }
 
 console.log(failures === 0 ? '\nALL PASS' : '\nFAILURES: ' + failures);

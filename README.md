@@ -15,7 +15,9 @@ Live instance: https://file42.kkso882.workers.dev
 - Optional max-download count and burn-after-reading.
 - Optional password: the file is encrypted in the browser (AES-GCM 256, PBKDF2-SHA256 150k) before upload. The password and plaintext never reach the server.
 - Share link `/d/<42-char-id>` and a private delete link (the delete token lives in the URL fragment and is never sent in page requests).
-- Plain-text files (`text/*`, up to 1 MB) are shown directly in the browser on the share page, not only downloaded. Viewing counts as one download.
+- Plain-text files (`text/*`, up to 1 MB) are shown directly in the browser on the share page, and the Download button saves the real file. Opening the page does **not** count as a download, so link-preview bots cannot burn a file.
+- Expired files are removed automatically by an hourly cron trigger (`scheduled` handler), not only when someone opens the link.
+- Every page links to the source code ("open source on GitHub").
 - Simple HTTP API for scripts, plus a small CLI command.
 - Mobile-first dark UI.
 
@@ -64,7 +66,8 @@ curl -s -F "file=@build.txt;type=text/plain" -F "expires=7d" \
 ### Other endpoints
 
 - `GET /api/file/<id>` — metadata JSON (`name`, `type`, `size`, `enc`, `burn`, `maxDownloads`, `downloads`, `createdAt`, `expiresAt`).
-- `POST /api/file/<id>/download` — file bytes. Counts a download; deletes the file when burn or max downloads is reached. Returns `404` if gone, `410` if expired.
+- `POST /api/file/<id>/download` — file bytes. For unencrypted files this counts a download and deletes the file when burn or max downloads is reached. For encrypted files (`enc=1`) it only returns the ciphertext; the count happens on `/ack` after the browser decrypts successfully, so a wrong password never consumes or burns the file. Returns `404` if gone, `410` if expired.
+- `POST /api/file/<id>/ack` — the browser calls this after a successful decrypt of an encrypted file; counts one download and applies burn / max downloads.
 - `POST /api/file/<id>/delete` with JSON `{"token":"<deleteToken>"}` (or `DELETE /api/file/<id>?token=...`) — deletes the file.
 - `GET /health` — `{"ok":true,"service":"file42","idLength":42}`.
 
@@ -86,6 +89,14 @@ curl -s -F "file=@build.txt;type=text/plain" -F "expires=7d" \
    ```
 
 No secrets or environment variables are needed. There is no server-side password or account system.
+
+## Security notes and limits
+
+- Anyone can upload; a long link only protects against guessing the link, not the contents.
+- Without a password the server can read the file. Store secrets only with a password.
+- With a password the file bytes are encrypted in the browser (AES-GCM 256, PBKDF2-SHA256 150k). The file name, size and MIME type are still stored in plain text.
+- IDs are 42 random base62 characters (about 250 bits), so enumeration is not practical.
+- No account system and no per-IP rate limit are included.
 
 ## Tests
 
