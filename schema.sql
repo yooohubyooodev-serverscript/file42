@@ -1,0 +1,12 @@
+CREATE TABLE IF NOT EXISTS meta (
+  id TEXT PRIMARY KEY,
+  json TEXT NOT NULL,
+  expires INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS chunks (
+  id TEXT NOT NULL,
+  idx INTEGER NOT NULL,
+  data BLOB NOT NULL,
+  PRIMARY KEY (id, idx)
+);
+CREATE INDEX IF NOT EXISTS idx_meta_expires ON meta(expires);

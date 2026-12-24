@@ -1,0 +1,9 @@
+# Copy to wrangler.toml and fill in your own ids (wrangler.toml is gitignored)
+name = "file42"
+main = "src/worker.js"
+compatibility_date = "2026-12-01"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "file42-db"
+database_id = "REPLACE_WITH_YOUR_D1_DATABASE_ID"
