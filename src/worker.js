@@ -136,7 +136,7 @@ pre.text{background:#101010;border:1px solid #1f1f1f;border-radius:10px;padding:
 
 const PAGE_HEAD = (title) => `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="theme-color" content="#0a0a0a"><meta name="robots" content="noindex,nofollow"><title>${esc(title)}</title><style>${BASE_CSS}</style></head><body><main>`;
 
-const REPO_URL = 'https://github.com/yooohubyooodev-serscript/file42';
+const REPO_URL = 'https://github.com/yooohubyooodev-serverscript/file42';
 const PAGE_FOOT = `<div class="foot">file42 · <a href="${REPO_URL}" target="_blank" rel="noopener">open source on GitHub</a> · links cannot be guessed</div></main></body></html>`;
 
 // ---------- upload page ----------

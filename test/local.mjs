@@ -331,7 +331,7 @@ let id, delToken;
   const j = await (await call('/api/upload', { method: 'POST', body: form })).json();
   const html = await (await call('/d/' + j.id)).text();
   check(html.includes('saveBlob(blob') && html.includes('a.download = name'), 'inline text page download saves a real file');
-  check(html.indexOf('open source on GitHub') > 0 && html.indexOf('github.com/yooohubyooodev-serscript/file42') > 0, 'page links to the open source repo');
+  check(html.indexOf('open source on GitHub') > 0 && html.indexOf('github.com/yooohubyooodev-serverscript/file42') > 0, 'page links to the open source repo');
   const djs2 = html.slice(html.indexOf('<script>') + 8, html.lastIndexOf('</script>'));
   try {
     new Function(djs2);
