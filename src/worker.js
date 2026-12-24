@@ -390,6 +390,9 @@ function downloadPage(meta, inlineText, deleteTokenHashKnown) {
 
   if (expired || meta.gone) {
     body.push(`<div class="msg err">This file is gone.</div>`);
+  } else if (meta.limitedText) {
+    body.push(`<div class="msg">This text file has a download limit. Open it to read and count one download.</div>`);
+    body.push(`<button id="dl">Open text file</button><div class="msg" id="dmsg"></div>`);
   } else if (inlineText != null) {
     // Direct inline display of plain-text files (read once, counts as download)
     body.push(`<pre class="text">${esc(inlineText)}</pre>`);
@@ -404,12 +407,38 @@ function downloadPage(meta, inlineText, deleteTokenHashKnown) {
   body.push(`</div>`);
 
   const hasInline = inlineText != null;
+  const limitedText = !!meta.limitedText;
   const metaJson = JSON.stringify({
     id: meta.id, name: meta.name, type: meta.type, enc: enc, salt: meta.salt || null, iv: meta.iv || null,
     burn: !!meta.burn, maxDownloads: meta.maxDownloads == null ? null : meta.maxDownloads,
   }).replace(/</g, '\\u003c');
 
-  const script = hasInline ? `
+  const script = limitedText ? `
+(function(){
+  var btn = document.getElementById('dl');
+  var msg = document.getElementById('dmsg');
+  btn.addEventListener('click', async function(){
+    btn.disabled = true;
+    try {
+      var res = await fetch('/api/file/' + ${JSON.stringify(meta.id)} + '/download', { method: 'POST' });
+      if (!res.ok){ msg.className = 'msg err'; msg.textContent = 'File is gone: ' + await res.text(); return; }
+      var blob = await res.blob();
+      var text = await blob.text();
+      var pre = document.createElement('pre');
+      pre.className = 'text'; pre.textContent = text;
+      document.querySelector('.card').appendChild(pre);
+      saveBlob(blob, ${JSON.stringify(meta.name)});
+      btn.textContent = 'Opened';
+    } catch (e) { msg.className = 'msg err'; msg.textContent = 'Failed: ' + e; btn.disabled = false; }
+  });
+})();
+function saveBlob(blob, name){
+  var url = URL.createObjectURL(blob);
+  var a = document.createElement('a');
+  a.href = url; a.download = name; document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(function(){ URL.revokeObjectURL(url); }, 4000);
+}
+` : hasInline ? `
 (function(){
   var btn = document.getElementById('dl');
   btn.addEventListener('click', async function(){
@@ -687,7 +716,16 @@ async function handleDownload(request, env, id) {
   }
   // Encrypted files are only counted after the browser decrypts them (POST .../ack),
   // so a wrong password never consumes a download or a burn-after-reading file.
-  if (!meta.enc) {
+  // To stop unlimited ciphertext pulls (offline password guessing), each encrypted
+  // fetch is limited: 5 per allowed download, or 10 by default.
+  if (meta.enc) {
+    meta.fetches = (meta.fetches || 0) + 1;
+    const cap = meta.maxDownloads != null ? meta.maxDownloads * 5 : 10;
+    if (meta.fetches > cap) {
+      return new Response('Too many downloads for this file', { status: 429, headers: { 'content-type': 'text/plain' } });
+    }
+    await putMeta(env, id, meta);
+  } else {
     await countDownload(env, id, meta);
   }
 
@@ -804,6 +842,13 @@ async function handleDownloadPage(env, id) {
 
   let inlineText = null;
   const isPlainText = !meta.enc && meta.type && meta.type.indexOf('text/') === 0 && meta.size <= MAX_INLINE_TEXT;
+  const limited = !!meta.burn || meta.maxDownloads != null;
+  if (isPlainText && limited) {
+    // burn / max-download text files must not be readable without counting a download:
+    // the text stays hidden behind a button that calls /download
+    meta.limitedText = true;
+    return html(downloadPage(meta, null));
+  }
   if (isPlainText) {
     const data = await getFileBytes(env, id);
     if (!data) {

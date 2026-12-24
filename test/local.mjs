@@ -342,5 +342,41 @@ let id, delToken;
   await call('/api/file/' + j.id + '/delete', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ token: j.deleteToken }) });
 }
 
+// 20. limited text file is hidden behind a button; unlimited text still shows inline
+{
+  const form = new FormData();
+  form.append('file', new Blob(['hidden secret text'], { type: 'text/plain' }), 'h.txt');
+  form.append('maxDownloads', '1');
+  const j = await (await call('/api/upload', { method: 'POST', body: form })).json();
+  const html = await (await call('/d/' + j.id)).text();
+  check(html.includes('Open text file') && !html.includes('hidden secret text'), 'limited text is not in the page source');
+  const js = html.slice(html.indexOf('<script>') + 8, html.lastIndexOf('</script>'));
+  try { new Function(js); check(true, 'limited text script parses'); } catch (e) { check(false, 'limited text script parses: ' + e.message); }
+  const dl = await call('/api/file/' + j.id + '/download', { method: 'POST' });
+  check(dl.status === 200 && (await dl.text()) === 'hidden secret text', 'button flow fetches the text');
+  const gone = await call('/api/file/' + j.id + '/download', { method: 'POST' });
+  check(gone.status === 404, 'maxDownloads=1 hides the text after first open');
+}
+
+// 21. encrypted file: fetch cap stops unlimited ciphertext pulls
+{
+  const form = new FormData();
+  form.append('file', new Blob([new Uint8Array([1, 2, 3, 4, 5])], { type: 'application/octet-stream' }), 'c.bin');
+  form.append('enc', '1');
+  form.append('salt', 'c2FsdA==');
+  form.append('iv', 'aXY=');
+  const j = await (await call('/api/upload', { method: 'POST', body: form })).json();
+  let statuses = [];
+  for (let i = 0; i < 11; i++) {
+    const r = await call('/api/file/' + j.id + '/download', { method: 'POST' });
+    statuses.push(r.status);
+  }
+  check(statuses.slice(0, 10).every((x) => x === 200), '10 encrypted fetches allowed');
+  check(statuses[10] === 429, '11th encrypted fetch refused (429)');
+  check(db.prepare('SELECT COUNT(*) AS n FROM meta WHERE id = ?').get(j.id).n === 1, 'file still exists after fetch cap (not burned)');
+  const del = await call('/api/file/' + j.id + '/delete', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ token: j.deleteToken }) });
+  check(del.status === 200, 'cleanup delete ok');
+}
+
 console.log(failures === 0 ? '\nALL PASS' : '\nFAILURES: ' + failures);
 process.exit(failures ? 1 : 0);

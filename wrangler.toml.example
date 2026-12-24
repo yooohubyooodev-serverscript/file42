@@ -7,3 +7,7 @@ compatibility_date = "2026-12-01"
 binding = "DB"
 database_name = "file42-db"
 database_id = "REPLACE_WITH_YOUR_D1_DATABASE_ID"
+
+# Hourly cron trigger: removes files whose expiry has passed.
+[triggers]
+crons = ["0 * * * *"]
